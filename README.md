@@ -279,4 +279,11 @@
         animate();
     </script>
 </body>
+</html>
+            requestAnimationFrame(animate);
+        }
+        startBtn.onclick = startGame;
+        animate();
+    </script>
+</body>
 </html>  

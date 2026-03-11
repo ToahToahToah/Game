@@ -23,6 +23,7 @@
     <div id="ui-overlay">
         <div class="text-2xl font-bold">SCORE: <span id="score-val">0</span></div>
         <div class="text-sm opacity-70">HIGH SCORE: <span id="high-score-val">0</span></div>
+        <div id="speed-indicator" class="text-xs text-pink-500 mt-1 font-mono uppercase tracking-widest">Speed: 1.0x</div>
     </div>
 
     <div id="name-modal" class="hidden">
@@ -53,7 +54,7 @@
         import { getFirestore, collection, onSnapshot, addDoc, serverTimestamp, doc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
         import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
 
-        // Environment variables provided by Canvas
+        // Environment variables
         const firebaseConfig = JSON.parse(__firebase_config);
         const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
         const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
@@ -62,7 +63,6 @@
         const auth = getAuth(app);
         const db = getFirestore(app);
         
-        // Use mandatory Firestore path structure
         const publicCollectionPath = ['artifacts', appId, 'public', 'data', 'leaderboard'];
 
         let user = null;
@@ -70,6 +70,7 @@
         const ctx = canvas.getContext('2d');
         const scoreEl = document.getElementById('score-val');
         const highScoreEl = document.getElementById('high-score-val');
+        const speedEl = document.getElementById('speed-indicator');
         const menuOverlay = document.getElementById('menu-overlay');
         const startBtn = document.getElementById('start-btn');
         const finalScoreEl = document.getElementById('final-score');
@@ -82,11 +83,12 @@
         let gameActive = false;
         let score = 0;
         let highScore = 0;
+        let enemySpeedMultiplier = 1.0;
         let particles = [];
         let enemies = [];
+        let powerups = [];
         const player = { x: 0, y: 0, radius: 8, targetX: 0, targetY: 0, color: '#00f2ff', trail: [] };
 
-        // Handle authentication correctly for Canvas environment
         const initAuth = async () => {
             try {
                 if (initialAuthToken) {
@@ -109,30 +111,21 @@
         function syncLeaderboard() {
             if (!user) return;
             const scoresRef = collection(db, ...publicCollectionPath);
-            
             onSnapshot(scoresRef, (snapshot) => {
                 const allScores = [];
                 snapshot.forEach(doc => allScores.push(doc.data()));
-                
-                // Sort in memory (Rule 2: No complex queries)
-                const sorted = allScores
-                    .sort((a, b) => b.score - a.score)
-                    .slice(0, 5);
-
+                const sorted = allScores.sort((a, b) => b.score - a.score).slice(0, 5);
                 leaderboardList.innerHTML = '';
                 if (sorted.length === 0) {
                     leaderboardList.innerHTML = '<div class="text-center text-gray-500 text-xs py-2">No scores yet!</div>';
                 }
-
                 sorted.forEach((entry, index) => {
                     const row = document.createElement('div');
                     row.className = 'leaderboard-row';
                     row.innerHTML = `<span>#${index+1} ${entry.name}</span><span class="text-cyan-400 font-mono">${entry.score}</span>`;
                     leaderboardList.appendChild(row);
                 });
-            }, (err) => {
-                console.error("Leaderboard Error", err);
-            });
+            }, (err) => console.error("Leaderboard Error", err));
         }
 
         async function submitScore(name, finalScore) {
@@ -145,9 +138,7 @@
                     timestamp: serverTimestamp(),
                     userId: user.uid
                 });
-            } catch (err) {
-                console.error("Save Error", err);
-            }
+            } catch (err) { console.error("Save Error", err); }
         }
 
         function resize() {
@@ -188,8 +179,10 @@
                 else if(side==2){this.x=Math.random()*canvas.width; this.y=canvas.height+20;}
                 else {this.x=-20; this.y=Math.random()*canvas.height;}
                 const angle = Math.atan2(player.y-this.y, player.x-this.x);
-                const speed = 3 + (score/2000);
-                this.vx = Math.cos(angle)*speed; this.vy = Math.sin(angle)*speed;
+                // Base speed increases with score, but now also multiplied by the Speed Multiplier
+                const baseSpeed = 3 + (score/2000);
+                const finalSpeed = baseSpeed * enemySpeedMultiplier;
+                this.vx = Math.cos(angle)*finalSpeed; this.vy = Math.sin(angle)*finalSpeed;
             }
             update() { this.x += this.vx; this.y += this.vy; }
             draw() { 
@@ -202,16 +195,42 @@
             }
         }
 
+        class PowerUp {
+            constructor() {
+                this.x = Math.random() * (canvas.width - 100) + 50;
+                this.y = Math.random() * (canvas.height - 100) + 50;
+                this.radius = 8;
+                this.pulse = 0;
+            }
+            draw() {
+                this.pulse += 0.05;
+                const s = 1 + Math.sin(this.pulse) * 0.3;
+                ctx.shadowBlur = 15;
+                ctx.shadowColor = '#ffffff';
+                ctx.fillStyle = '#ffffff';
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.radius * s, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.shadowBlur = 0;
+            }
+        }
+
         function spawnEnemy() {
             if (!gameActive) return;
             enemies.push(new Enemy());
-            setTimeout(spawnEnemy, Math.max(150, 1000 - (score/15)));
+            // Enemies spawn faster as the Speed Multiplier increases
+            const spawnRate = Math.max(100, (1000 - (score/15)) / enemySpeedMultiplier);
+            setTimeout(spawnEnemy, spawnRate);
         }
 
         function startGame() {
             score = 0; scoreEl.innerText = 0;
-            enemies = []; particles = []; gameActive = true;
+            enemySpeedMultiplier = 1.0;
+            speedEl.innerText = `Speed: ${enemySpeedMultiplier.toFixed(1)}x`;
+            enemies = []; particles = []; powerups = [];
+            gameActive = true;
             menuOverlay.classList.add('hidden');
+            powerups.push(new PowerUp());
             spawnEnemy();
         }
 
@@ -268,6 +287,23 @@
                         enemies.splice(i, 1); score += 10; scoreEl.innerText = score;
                     }
                 });
+
+                powerups.forEach((p, i) => {
+                    p.draw();
+                    if (Math.hypot(p.x - player.x, p.y - player.y) < p.radius + player.radius + 5) {
+                        for(let k=0; k<10; k++) particles.push(new Particle(p.x, p.y, '#ffffff'));
+                        powerups.splice(i, 1);
+                        
+                        // Increase speed multiplier on collection
+                        score += 250;
+                        enemySpeedMultiplier += 0.2; 
+                        
+                        scoreEl.innerText = score;
+                        speedEl.innerText = `Speed: ${enemySpeedMultiplier.toFixed(1)}x`;
+                        
+                        setTimeout(() => { if(gameActive) powerups.push(new PowerUp()); }, 3000);
+                    }
+                });
             }
             particles.forEach((p, i) => {
                 p.update(); p.draw();
@@ -280,10 +316,3 @@
     </script>
 </body>
 </html>
-            requestAnimationFrame(animate);
-        }
-        startBtn.onclick = startGame;
-        animate();
-    </script>
-</body>
-</html>  
